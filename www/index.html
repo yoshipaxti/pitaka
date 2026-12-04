@@ -553,21 +553,28 @@ const own=x=>{if(S.demo)x.mine=1;return x};
 
 /* ================= money math ================= */
 function apply(b,t){const a=t.a;switch(t.t){
-  case 'inc':case 'repay':b[t.w]=(b[t.w]||0)+a;break;
-  case 'exp':case 'lend':case 'ccpay':b[t.w]=(b[t.w]||0)-a;break;
+  case 'inc':case 'repay':case 'borrow':b[t.w]=(b[t.w]||0)+a;break;
+  case 'exp':case 'lend':case 'ccpay':case 'payback':b[t.w]=(b[t.w]||0)-a;break;
   case 'xfer':b[t.w]=(b[t.w]||0)-a;b[t.to]=(b[t.to]||0)+a;break}}
 function balances(before){const b={};S.wallets.forEach(w=>b[w.id]=+w.init||0);for(const t of S.tx){if(before&&t.d>=before)continue;apply(b,t)}return b}
 const sumBal=b=>Object.values(b).reduce((s,x)=>s+x,0);
 function monthStats(m){
-  const r={inc:0,rep:0,exp:0,lent:0,ccp:0,cats:{},n:0};
+  const r={inc:0,rep:0,exp:0,lent:0,ccp:0,bor:0,pb:0,cats:{},n:0};
   for(const t of S.tx){if(!inP(t.d,m))continue;
     if(t.t==='inc')r.inc+=t.a;else if(t.t==='repay')r.rep+=t.a;else if(t.t==='lend')r.lent+=t.a;else if(t.t==='ccpay')r.ccp+=t.a;
+    else if(t.t==='borrow')r.bor+=t.a;else if(t.t==='payback')r.pb+=t.a;
     else if(t.t==='exp'){r.exp+=t.a;r.cats[t.c]=(r.cats[t.c]||0)+t.a;r.n++}}
   /* Card and SPayLater charges are spending too: each counts in its category in the month it is charged (an installment in
      its own month). Charges someone else made on my card are theirs, so they are left out. Cash flow (in, out, net) stays cash only. */
   r.card=0;r.nc=0;for(const c of S.cc){if(c.lo||!inP(c.d,m))continue;const k=catOf(c.c).id;r.card+=c.a;r.cats[k]=(r.cats[k]||0)+c.a;r.nc++}
   r.spend=r.exp+r.card;
-  r.in=r.inc+r.rep;r.out=r.exp+r.lent+r.ccp;r.net=r.in-r.out;r.ccCharged=sum(S.cc.filter(c=>inP(c.d,m)));return r}
+  r.in=r.inc+r.rep+r.bor;r.out=r.exp+r.lent+r.ccp+r.pb;r.net=r.in-r.out;r.ccCharged=sum(S.cc.filter(c=>inP(c.d,m)));return r}
+/* Money I owe: cash someone lent me ('borrow', into a wallet) until I pay it back ('payback', out of a wallet, ref = the borrow). */
+function myDebts(before){
+  return S.tx.filter(t=>t.t==='borrow'&&(!before||t.d<before)).map(l=>{
+    const paid=sum(S.tx.filter(t=>t.t==='payback'&&t.ref===l.id&&(!before||t.d<before)));
+    return{...l,paid,owed:Math.max(0,l.a-paid)}}).sort((a,b)=>(b.owed>0)-(a.owed>0)||(a.due||'9').localeCompare(b.due||'9')||b.d.localeCompare(a.d))}
+const iOweTotal=before=>sum(myDebts(before),l=>l.owed);
 function loans(before){
   return S.tx.filter(t=>t.t==='lend'&&(!before||t.d<before)).map(l=>{
     const rp=S.tx.filter(t=>t.t==='repay'&&t.ref===l.id&&(!before||t.d<before));const paid=sum(rp);
@@ -774,6 +781,14 @@ function parseCommand1(q){
   if(RX.xfer.test(q)){const nc=(wh.find(h=>h.id!=='cash')||{}).id||wid('gcash');let from,to;
     if(/cash ?out|withdr/.test(q)){from=nc;to='cash'}else if(/cash ?in/.test(q)){from='cash';to=nc}else if(wh.length>=2){from=wh[0].id;to=wh[1].id}
     if(from&&to&&from!==to)return{t:'xfer',a:amt,d:date,w:from,to,s:/cash ?out|withdr/.test(q)?'Cash out':/cash ?in/.test(q)?'Cash in':cap(clean(rest))}}
+  // Money I owe: "borrowed 500 from ate gcash", "umutang ako kay tito 1000"; paying it: "i paid ate 200", "binayaran ko si ate 200".
+  const BOR=/\b(borrowed from|i borrowed|utang ko kay|umutang ako|umutang kay|nangutang ako|nangutang kay|hiniram ko)\b/,PAYB=/\b(i paid|paid my debt|binayaran ko|bayad ko|nagbayad ako)\b/;
+  const strip=s=>s.replace(/\b(borrowed from|i borrowed|borrowed|utang ko kay|umutang ako kay|umutang ako|umutang kay|nangutang ako kay|nangutang ako|nangutang kay|hiniram ko kay|hiniram ko|i paid|paid my debt|paid my|binayaran ko si|binayaran ko|bayad ko kay|bayad ko|nagbayad ako kay|nagbayad ako|back|to|from|kay|si|debt|utang)\b/g,' ');
+  const sp=x=>x.replace(/\s+/g,' ');
+  if(BOR.test(sp(q))){const{p,rest:r}=personFrom(strip(sp(rest)));return{t:'borrow',a:amt,d:date,w:w0||wid('gcash'),p:p||'Someone',s:cap(r)}}
+  // Only when I owe that person; "i paid meralco 1500" stays an expense.
+  if(PAYB.test(sp(q))){const{p}=personFrom(strip(sp(rest)));const open=myDebts().filter(l=>l.owed>0&&l.p.toLowerCase()===p.toLowerCase());
+    if(open.length)return{t:'payback',a:amt,d:date,w:w0||open[0].w||wid('gcash'),p:open[0].p,ref:open[0].id}}
   if(RX.repay.test(q)){const{p}=personFrom(rest);const open=loans().filter(l=>l.owed>0&&l.p.toLowerCase()===p.toLowerCase());
     if(!open.length){const cl=cardLoans().filter(l=>l.owed>0&&l.c.lo.toLowerCase()===p.toLowerCase()).sort((a,b)=>(a.c.due||a.c.d).localeCompare(b.c.due||b.c.d))[0];
       if(cl)return{t:'repay',a:amt,d:date,w:w0||wid('cash'),p:cl.c.lo,ref:cl.c.id,s:cl.c.s}}
@@ -816,12 +831,15 @@ function answer(raw){
     const by={};loans().forEach(l=>{if(l.owed>0)by[l.p]=(by[l.p]||0)+l.owed});cardLoans().forEach(l=>{if(l.owed>0)by[l.c.lo]=(by[l.c.lo]||0)+l.owed});const k=Object.keys(by).sort((a,b)=>by[b]-by[a]);
     if(!k.length)return'Nobody owes you money right now.';
     return`<b>${peso(sumBal(by))}</b> is still owed to you by ${k.length} ${k.length>1?'people':'person'}:`+li(k.map(p=>`${esc(p)}: <span class="mono">${peso(by[p])}</span>`))}
-  if(/how much do i owe|my debt|credit card|\bcc\b|spaylater|liabilit|bayarin|\bdue\b|utang ko/.test(q)){
+  if(/how much do i owe|who do i owe|my debt|credit card|\bcc\b|spaylater|liabilit|bayarin|\bdue\b|utang ko/.test(q)){
     const open=ccOpen(),others=sum(ccOpen(null,true).filter(c=>c.lo)),oth=others?` Others used your cards for <span class="mono">${peso(others)}</span> more, which they owe you.`:'';
-    if(!open.length)return'All your card and SPayLater items are paid. Nice.'+oth;
+    const pb={};myDebts().forEach(l=>{if(l.owed>0)pb[l.p]=(pb[l.p]||0)+l.owed});const pk=Object.keys(pb).sort((a,b)=>pb[b]-pb[a]);
+    const ppl=pk.length?`You also owe people <b>${peso(sumBal(pb))}</b>:`+li(pk.map(p=>`${esc(p)}: <span class="mono">${peso(pb[p])}</span>`)):'';
+    if(!open.length)return(pk.length?'All your card and SPayLater items are paid. ':'All your card and SPayLater items are paid, and you owe no one. Nice.')+ppl+oth;
+    if(/who do i owe/.test(q)&&pk.length)return ppl.replace('You also owe','You owe');
     const by={};open.forEach(c=>by[c.card]=(by[c.card]||0)+c.a);const nx=open.filter(c=>c.due).sort((a,b)=>a.due.localeCompare(b.due))[0];
     const plans=[...new Set(open.filter(c=>c.plan).map(c=>c.plan))].length;
-    return`You owe <b>${peso(sum(open))}</b> on cards:`+li(Object.keys(by).map(k=>`${esc(k)}: <span class="mono">${peso(by[k])}</span>`))+(nx?`Next due: ${esc(nx.s)}${nx.plan?` (${nx.pk} of ${nx.pn})`:''}, <span class="mono">${peso(nx.a)}</span> on ${dLabel(nx.due)}.`:'')+(plans?` ${plans} installment plan${plans>1?'s':''} still running.`:'')+oth}
+    return`You owe <b>${peso(sum(open))}</b> on cards:`+li(Object.keys(by).map(k=>`${esc(k)}: <span class="mono">${peso(by[k])}</span>`))+(nx?`Next due: ${esc(nx.s)}${nx.plan?` (${nx.pk} of ${nx.pn})`:''}, <span class="mono">${peso(nx.a)}</span> on ${dLabel(nx.due)}.`:'')+(plans?` ${plans} installment plan${plans>1?'s':''} still running.`:'')+oth+ppl}
   const afford=q.match(/afford|kaya ko|can i (buy|spend|get)/)&&parseAmounts(q)[0];
   if(afford){const x=afford.v,f=forecast(STATE.m),now=sumBal(balances());
     const remaining=f.live?f.avg*f.left:0,due=sum(ccOpen().filter(c=>!c.due||c.due<=addDays(today(),31)));const left=now-remaining-due-x;
@@ -864,14 +882,14 @@ function answer(raw){
     return`You spent <b>${peso(sum(list))}</b>${label} in ${r.l}, across ${list.length} entr${list.length>1?'ies':'y'} (${pct(sum(list),sum(exps))} of all spending). Biggest: ${esc(big.s)}, <span class="mono">${peso(big.a)}</span> on ${dLabel(big.d)}.`}
   return'I did not catch that. '+help()}
 function help(){return`I run fully on your phone, so nothing leaves it. Try:`+li([
-  '<b>Add things:</b> “lunch 120 gcash”, “jeep 13 yesterday”, “salary 16000 gotyme”, “lent mama 500 for tuition”, “ate paid back 200”, “transfer 1000 gcash to cash”, “shopee 899 spaylater”, “phone 12000 credit card 6 months”',
+  '<b>Add things:</b> “lunch 120 gcash”, “jeep 13 yesterday”, “salary 16000 gotyme”, “lent mama 500 for tuition”, “ate paid back 200”, “borrowed 1000 from tito gcash”, “i paid tito 500”, “transfer 1000 gcash to cash”, “shopee 899 spaylater”, “phone 12000 credit card 6 months”',
   '<b>Tag things:</b> add #words, like “dinner 850 gcash #family”, then ask “how much on #family?”',
   '<b>Ask:</b> “how much on food?”, “who owes me?”, “forecast”, “can I afford 2500?”, “compare vs last month”, “biggest expenses”, “tips”'])}
 function summary(){const m=STATE.m,st=monthStats(m),end=pE(m);const top=Object.keys(st.cats).sort((a,b)=>st.cats[b]-st.cats[a])[0];
   return`<b>${pLabel(m)} so far</b>`+li([`Money in: <span class="mono pos">${peso(st.in)}</span>, money out: <span class="mono">${peso(st.out)}</span>`,
     `Net: <b class="mono ${st.net<0?'neg':'pos'}">${peso(st.net)}</b>`,top?`Top category: ${esc(catName(top))} at <span class="mono">${peso(st.cats[top])}</span>`:'No day-to-day spending yet',
     `Lent out this month: <span class="mono">${peso(st.lent)}</span>; still owed to you: <span class="mono">${peso(owedTotal(end))}</span>`,
-    `Unpaid cards: <span class="mono warn">${peso(ccUnpaid(end))}</span>`,`All wallets at month end: <span class="mono">${peso(sumBal(balances(end)))}</span>`])}
+    `Unpaid cards: <span class="mono warn">${peso(ccUnpaid(end))}</span>${iOweTotal(end)?`; owed to people: <span class="mono neg">${peso(iOweTotal(end))}</span>`:''}`,`All wallets at month end: <span class="mono">${peso(sumBal(balances(end)))}</span>`])}
 function tips(){const m=STATE.m,st=monthStats(m),f=forecast(m),out=[];const tot=st.spend||1;
   if(st.out&&st.lent/st.out>.25)out.push(`Lending took ${pct(st.lent,st.out)} of your cash out. Set a monthly lending cap (for example ${pesoS(st.in*.1)}, 10% of income) and log due dates so repayments get chased.`);
   const tr=st.cats.transpo||0,trn=S.tx.filter(t=>t.t==='exp'&&t.c==='transpo'&&inP(t.d,m)).length;
@@ -883,12 +901,13 @@ function tips(){const m=STATE.m,st=monthStats(m),f=forecast(m),out=[];const tot=
   if(!out.length)out.push('Your month looks balanced. Keep logging daily so the forecast stays accurate.');
   return'Based on your own numbers:'+li(out)}
 function insights(m){const st=monthStats(m),end=pE(m),b=balances(end),out=[];
-  if(st.in||st.out){if(st.net<0){const dr=[['money lent to others',st.lent],['day-to-day expenses',st.exp],['card payments',st.ccp]].sort((a,b)=>b[1]-a[1])[0];
+  if(st.in||st.out){if(st.net<0){const dr=[['money lent to others',st.lent],['day-to-day expenses',st.exp],['card payments',st.ccp],['paying back debts',st.pb]].sort((a,b)=>b[1]-a[1])[0];
       out.push({lv:'bad',t:`Deficit of ${peso(-st.net)}`,x:`${peso(st.in)} came in and ${peso(st.out)} went out. The biggest outflow is ${dr[0]} at ${peso(dr[1])} (${pct(dr[1],st.out)} of cash out).`})}
     else out.push({lv:'good',t:`Surplus of ${peso(st.net)}`,x:`You kept ${pct(st.net,st.in)} of the money that came in.`})}
   const od=S.wallets.filter(w=>b[w.id]<-0.004);if(od.length)out.push({lv:'warn',t:`${od.length} wallet${od.length>1?'s are':' is'} below zero`,x:od.map(w=>`${w.name} ${peso(b[w.id])}`).join(', ')+'. Usually an income or transfer was not logged.'});
   const soon=ccOpen(null,true).filter(c=>c.due&&c.due<=addDays(today(),7));if(soon.length)out.push({lv:'warn',t:`${peso(sum(soon))} in card bills due within 7 days`,x:soon.map(c=>`${c.s}${c.plan?` ${c.pk}/${c.pn}`:''}${c.lo?` (${c.lo})`:''} (${dLabel(c.due)})`).join(', ')});
   const lateCards=cardLoans().filter(l=>l.owed>0&&l.c.due&&l.c.due<today());if(lateCards.length)out.push({lv:'info',t:`${lateCards.length} borrowed card charge${lateCards.length>1?'s':''} not paid back yet`,x:lateCards.map(l=>`${l.c.lo} owes ${peso(l.owed)} for ${l.c.s}`).join(', ')});
+  const mine=myDebts().filter(l=>l.owed>0&&l.due&&l.due<=addDays(today(),7));if(mine.length)out.push({lv:'warn',t:`${peso(sum(mine,l=>l.owed))} to pay back ${mine.some(l=>l.due<today())?'is overdue or due soon':'within 7 days'}`,x:mine.map(l=>`${l.p} ${peso(l.owed)} (${dLabel(l.due)})`).join(', ')});
   const late=loans().filter(l=>l.owed>0&&l.due&&l.due<today());if(late.length)out.push({lv:'info',t:`${late.length} loan${late.length>1?'s':''} past the due date`,x:late.map(l=>`${l.p} owes ${peso(l.owed)}`).join(', ')});
   const over=budgets(m).filter(b=>b.p>=.9).sort((a,b)=>b.p-a.p);
   if(over.length){const b=over[0];out.push({lv:b.p>=1?'bad':'warn',t:b.p>=1?`${b.c.name} is over budget by ${peso(b.spent-b.limit)}`:`${b.c.name} is at ${Math.round(b.p*100)}% of its budget`,
@@ -942,7 +961,7 @@ function render(){fillCcCats();
 
 function keepMine(){const tx=S.tx.filter(t=>t.mine),cc=S.cc.filter(c=>c.mine),ids=new Set(tx.map(t=>t.id)),cids=new Set(cc.map(c=>c.id));
   // drop repayments and card payments that pointed at sample records
-  S.tx=tx.filter(t=>!(t.t==='repay'&&!ids.has(t.ref)&&!cids.has(t.ref))&&!(t.t==='ccpay'&&!cids.has(t.ref)));S.cc=cc;
+  S.tx=tx.filter(t=>!(t.t==='repay'&&!ids.has(t.ref)&&!cids.has(t.ref))&&!(t.t==='payback'&&!ids.has(t.ref))&&!(t.t==='ccpay'&&!cids.has(t.ref)));S.cc=cc;
   S.cc.forEach(c=>{if(c.pay&&!S.tx.some(t=>t.id===c.pay)){c.paid=false;delete c.pay}});
   S.tx.forEach(t=>delete t.mine);S.cc.forEach(c=>delete c.mine);S.wallets.forEach(w=>w.init=0);S.demo=false;STATE.chat=[];STATE.drafts=[];
   save();render();const n=S.tx.length+S.cc.length;toast(`Kept your ${n} record${n===1?'':'s'}. Set your wallet balances in Settings.`)}
@@ -997,8 +1016,8 @@ home(){const m=STATE.m,st=monthStats(m),end=pE(m),ins=insights(m);
   (ins.length?`<div class="notice ${ins[0].lv}"><b>${esc(ins[0].t)}</b><span>${esc(ins[0].x)}</span><div class="acts"><button class="btn sm" data-act="ask" data-q="Give me tips">Get tips</button><button class="btn sm" data-act="ask" data-q="forecast">Forecast</button>${ins.length>1?`<button class="btn sm" data-act="insall" aria-expanded="${!!STATE.insAll}">${STATE.insAll?'Hide':'See'} ${ins.length-1} more</button>`:''}</div></div>`:'')+
   (STATE.insAll?ins.slice(1).map(n=>`<div class="notice ${n.lv}"><b>${esc(n.t)}</b><span>${esc(n.x)}</span></div>`).join(''):'')+
   `<div class="grid2">
-    <section class="card"><p class="eyebrow">Cash in</p><div class="big pos">${peso(st.in)}</div><div class="rows"><div><span>Income</span><b>${peso(st.inc)}</b></div><div><span>Paid back</span><b>${peso(st.rep)}</b></div></div></section>
-    <section class="card"><p class="eyebrow">Cash out</p><div class="big">${peso(st.out)}</div><div class="rows"><div><span>Spending</span><b>${peso(st.exp)}</b></div><div><span>Lent out</span><b class="neg">${peso(st.lent)}</b></div><div><span>Cards</span><b>${peso(st.ccp)}</b></div></div></section>
+    <section class="card"><p class="eyebrow">Cash in</p><div class="big pos">${peso(st.in)}</div><div class="rows"><div><span>Income</span><b>${peso(st.inc)}</b></div><div><span>Paid back</span><b>${peso(st.rep)}</b></div>${st.bor?`<div><span>Borrowed</span><b>${peso(st.bor)}</b></div>`:''}</div></section>
+    <section class="card"><p class="eyebrow">Cash out</p><div class="big">${peso(st.out)}</div><div class="rows"><div><span>Spending</span><b>${peso(st.exp)}</b></div><div><span>Lent out</span><b class="neg">${peso(st.lent)}</b></div><div><span>Cards</span><b>${peso(st.ccp)}</b></div>${st.pb?`<div><span>Debts paid</span><b>${peso(st.pb)}</b></div>`:''}</div></section>
   </div>
   ${S.goals.map(g=>goalCard(g,bal[g.w]||0)).join('')}
   <section class="card"><h2>Where the cash went</h2><div class="brk">
@@ -1010,7 +1029,7 @@ home(){const m=STATE.m,st=monthStats(m),end=pE(m),ins=insights(m);
 wallets(){const m=STATE.m,start=pS(m),end=pE(m),open=balances(start);const flows={};
   S.wallets.forEach(w=>flows[w.id]={in:0,out:0,xf:0});
   const xfers=[];for(const t of S.tx){if(t.d<start||t.d>=end)continue;const f=flows[t.w]||(flows[t.w]={in:0,out:0,xf:0});
-    if(t.t==='inc'||t.t==='repay')f.in+=t.a;else if(t.t==='xfer'){f.xf-=t.a;(flows[t.to]||(flows[t.to]={in:0,out:0,xf:0})).xf+=t.a;xfers.push(t)}else f.out+=t.a}
+    if(t.t==='inc'||t.t==='repay'||t.t==='borrow')f.in+=t.a;else if(t.t==='xfer'){f.xf-=t.a;(flows[t.to]||(flows[t.to]={in:0,out:0,xf:0})).xf+=t.a;xfers.push(t)}else f.out+=t.a}
   const close=balances(end),tot=sumBal(close);
   return`<h1 class="ltitle">Wallets</h1><section class="notice ${tot<0?'bad':'info'}"><span class="eyebrow">All wallets combined</span><span class="big ${tot<0?'neg':''}">${peso(tot)}</span><span class="sub">Opened at ${peso(sumBal(open))}, with ${peso(monthStats(m).in)} in and ${peso(monthStats(m).out)} out.</span></section>
   <div class="split"><h2 style="font:600 20px var(--font-display);letter-spacing:-.02em;margin:0">Wallets at month end</h2><button class="btn sm pri" data-act="form" data-t="xfer">Transfer</button></div>
@@ -1028,7 +1047,7 @@ spend(){const m=STATE.m,st=monthStats(m),F=STATE.filter;const cats=S.cats.filter
   let acc=0;const arcs=cats.map(c=>{const p=st.cats[c.id]/(st.spend||1)*100;const s=`<circle r="15.915" cx="21" cy="21" fill="none" stroke="${catCol(c.id)}" stroke-width="6" stroke-dasharray="${Math.max(0,p-.4)} ${100-Math.max(0,p-.4)}" stroke-dashoffset="${25-acc}" data-act="cat" data-id="${c.id}" opacity="${F.cat&&F.cat!==c.id?.3:1}"><title>${esc(c.name)}</title></circle>`;acc+=p;return s}).join('');
   // My own card charges are listed with the rest (as type 'card'), so a category shows everything spent on it.
   let list=S.tx.filter(t=>inP(t.d,m)).concat(S.cc.filter(c=>!c.lo&&inP(c.d,m)).map(c=>({...c,t:'card',c:catOf(c.c).id})));
-  if(F.type!=='all')list=list.filter(t=>F.type==='loan'?(t.t==='lend'||t.t==='repay'):t.t===F.type);
+  if(F.type!=='all')list=list.filter(t=>F.type==='loan'?['lend','repay','borrow','payback'].includes(t.t):t.t===F.type);
   if(F.cat)list=list.filter(t=>(t.t==='exp'||t.t==='card')&&t.c===F.cat);
   const tagsHere=[...new Set(list.flatMap(t=>t.tags||[]))].sort();
   if(F.tag)list=list.filter(t=>(t.tags||[]).includes(F.tag));
@@ -1047,29 +1066,42 @@ spend(){const m=STATE.m,st=monthStats(m),F=STATE.filter;const cats=S.cats.filter
       :'<div class="empty">No expenses this month yet. Tap + to add one, or tell the assistant “lunch 120 gcash”.</div>'}</section>
   <section class="card"><h2>Transactions${F.cat?`<span class="pill zero">${esc(catName(F.cat))}</span>`:''}<span class="right">${list.length} shown</span></h2>
     <div style="display:flex;flex-direction:column;gap:10px"><input class="search" id="search" type="search" placeholder="Search description, person, wallet" value="${esc(F.q)}" aria-label="Search transactions">
-    <div class="chips">${[['all','All'],['exp','Expenses'],['card','Card charges'],['inc','Income'],['xfer','Transfers'],['loan','Loans'],['ccpay','Card payments']].map(([k,l])=>`<button class="chip${F.type===k?' on':''}" data-act="type" data-id="${k}">${l}</button>`).join('')}${F.cat?`<button class="chip" data-act="cat" data-id="${F.cat}">Clear category ✕</button>`:''}</div>
+    <div class="chips">${[['all','All'],['exp','Expenses'],['card','Card charges'],['inc','Income'],['xfer','Transfers'],['loan','Loans & debts'],['ccpay','Card payments']].map(([k,l])=>`<button class="chip${F.type===k?' on':''}" data-act="type" data-id="${k}">${l}</button>`).join('')}${F.cat?`<button class="chip" data-act="cat" data-id="${F.cat}">Clear category ✕</button>`:''}</div>
     ${tagsHere.length?`<div class="chips tagchips" role="group" aria-label="Tags">${tagsHere.map(g=>`<button class="chip tag${F.tag===g?' on':''}" data-act="tagf" data-id="${esc(g)}" aria-pressed="${F.tag===g}">#${esc(g)}</button>`).join('')}</div>`:''}</div>
     <div class="list" style="margin-top:6px">${shown.length?dayGroups(shown,list):'<div class="empty">Nothing matches.</div>'}</div>
     ${list.length>shown.length?`<button class="btn" style="width:100%;margin-top:8px" data-act="more">Show ${Math.min(40,list.length-shown.length)} more</button>`:''}</section>`},
 
-debts(){const L=loans(),CL=cardLoans(),open=ccOpen(),others=ccOpen(null,true).filter(c=>c.lo);
+debts(){const L=loans(),CL=cardLoans(),open=ccOpen(),others=ccOpen(null,true).filter(c=>c.lo),D=myDebts(),dOwe=sum(D,l=>l.owed);
   const owed=sum(L,l=>l.owed)+sum(CL,l=>l.owed),people=new Set([...L.filter(l=>l.owed>0).map(l=>l.p),...CL.filter(l=>l.owed>0).map(l=>l.c.lo)]).size;
   const byCard={};open.forEach(c=>byCard[c.card]=(byCard[c.card]||0)+c.a);
   // One row per charge. An installment plan is one row that shows its next unpaid month; tap it to see every month.
   const rows=[],plans={};
   for(const c of S.cc){if(!c.plan){rows.push({items:[c]});continue}if(!plans[c.plan])rows.push(plans[c.plan]={items:[]});plans[c.plan].items.push(c)}
-  rows.forEach(r=>{r.items.sort((a,b)=>(a.pk||0)-(b.pk||0));r.open=r.items.filter(c=>!c.paid);r.next=r.open[0];r.owed=sum(r.items,c=>cardOwed(c));r.done=!r.open.length&&!r.owed});
-  rows.sort((a,b)=>(a.done-b.done)||((a.next&&a.next.due)||'9').localeCompare((b.next&&b.next.due)||'9'));
+  rows.forEach(r=>{r.items.sort((a,b)=>(a.pk||0)-(b.pk||0));r.open=r.items.filter(c=>!c.paid);r.next=r.open[0];r.owed=sum(r.items,c=>cardOwed(c));r.done=!r.open.length&&!r.owed;
+    if(r.done)r.on=r.items.map(c=>[ccPaidDate(c)||c.d,...S.tx.filter(t=>t.t==='repay'&&t.ref===c.id).map(t=>t.d)]).flat().sort().pop()});
+  rows.sort((a,b)=>(a.done-b.done)||((a.next&&a.next.due)||'9').localeCompare((b.next&&b.next.due)||'9')||(b.on||'').localeCompare(a.on||''));
+  // Paid and settled items stay out of the way: they show only in the month they were paid, or after "Show … paid earlier".
+  const L2=L.map(l=>l.owed>0?l:{...l,on:S.tx.filter(t=>t.t==='repay'&&t.ref===l.id).map(t=>t.d).sort().pop()||l.d});
+  const D2=D.map(l=>l.owed>0?l:{...l,on:S.tx.filter(t=>t.t==='payback'&&t.ref===l.id).map(t=>t.d).sort().pop()||l.d});
+  const keep=x=>!x.on||inP(x.on,STATE.m),Lshow=STATE.lendAll?L2:L2.filter(l=>l.owed>0||keep(l)),Lhid=L2.length-Lshow.length;
+  const Dshow=STATE.oweAll?D2:D2.filter(l=>l.owed>0||keep(l)),Dhid=D2.length-Dshow.length;
+  const Cshow=STATE.ccAll?rows:rows.filter(r=>!r.done||keep(r)),Chid=rows.length-Cshow.length;
+  const more=(k,n,all)=>n||all?`<button class="linkbtn" style="margin-top:8px" data-act="debtsall" data-id="${k}" aria-expanded="${!!all}">${all?'Hide paid earlier':`Show ${n} paid earlier`}</button>`:'';
   return`<h1 class="ltitle">Debts</h1><div class="grid2">
     <section class="card"><p class="eyebrow">Owed to me</p><div class="big owed">${peso(owed)}</div><div class="sub">${people} ${people===1?'person':'people'} · lent this month ${peso(monthStats(STATE.m).lent)}${CL.some(l=>l.owed>0)?` · ${pesoS(sum(CL,l=>l.owed))} of it on my cards`:''}</div></section>
-    <section class="card"><p class="eyebrow">What I owe</p><div class="big neg">${peso(sum(open))}</div><div class="sub">${Object.keys(byCard).map(k=>esc(k)+' '+pesoS(byCard[k])).join(' · ')||'All paid'}${others.length?`<br>Not counted: ${pesoS(sum(others))} others charged to my cards`:''}</div></section></div>
+    <section class="card"><p class="eyebrow">What I owe</p><div class="big neg">${peso(sum(open)+dOwe)}</div><div class="sub">${[...Object.keys(byCard).map(k=>esc(k)+' '+pesoS(byCard[k])),...(dOwe?['People '+pesoS(dOwe)]:[])].join(' · ')||'All paid'}${others.length?`<br>Not counted: ${pesoS(sum(others))} others charged to my cards`:''}</div></section></div>
   <section class="card"><div class="split" style="margin-bottom:6px"><h2 style="margin:0">Money I lent</h2><button class="btn sm pri" data-act="form" data-t="lend">Lend cash</button></div>
-    <div class="list">${L.length?L.map(l=>`<div class="item"><div class="ic" style="--ic:var(--owed)" aria-hidden="true">${esc((l.p||'?').charAt(0).toUpperCase())}</div>
+    <div class="list">${Lshow.length?Lshow.map(l=>`<div class="item"><div class="ic" style="--ic:var(--owed)" aria-hidden="true">${esc((l.p||'?').charAt(0).toUpperCase())}</div>
       <button class="mid" style="border:0;background:none;padding:0;text-align:left" data-act="edit" data-id="${l.id}"><div class="t">${esc(l.p)}${l.s?` <span class="muted" style="font-weight:400">· ${esc(l.s)}</span>`:''}</div>
       <div class="m">${dLabel(l.d)} · ${esc(W(l.w).name)} · lent ${peso(l.a)}${l.paid?` · repaid ${peso(l.paid)}`:''}</div>${l.due&&l.owed>0?dueTag(l.due):''}</button>
-      <div class="r">${l.owed>0?`<b class="neg">${peso(l.owed)}</b><button class="btn sm" data-act="repay" data-id="${l.id}" style="margin-top:4px">Repaid</button>`:`<span class="pill pos">Settled</span>`}</div></div>`).join(''):'<div class="empty">No loans yet. When family or friends borrow, log it here so you remember.</div>'}</div></section>
+      <div class="r stack">${l.owed>0?`<b class="neg">${peso(l.owed)}</b><button class="btn sm" data-act="repay" data-id="${l.id}">Repaid</button>`:`<span class="pill pos">Settled</span><small>${dLabel(l.on)}</small>`}</div></div>`).join(''):`<div class="empty">${L.length?'Everyone has paid you back.':'No loans yet. When family or friends borrow, log it here so you remember.'}</div>`}</div>${more('lend',Lhid,STATE.lendAll)}</section>
+  <section class="card"><div class="split" style="margin-bottom:6px"><h2 style="margin:0">Money I owe</h2><button class="btn sm pri" data-act="form" data-t="borrow">Borrow</button></div>
+    <div class="list">${Dshow.length?Dshow.map(l=>`<div class="item"><div class="ic" style="--ic:var(--neg)" aria-hidden="true">${esc((l.p||'?').charAt(0).toUpperCase())}</div>
+      <button class="mid" style="border:0;background:none;padding:0;text-align:left" data-act="edit" data-id="${l.id}"><div class="t">${esc(l.p)}${l.s?` <span class="muted" style="font-weight:400">· ${esc(l.s)}</span>`:''}</div>
+      <div class="m">${dLabel(l.d)} · into ${esc(W(l.w).name)} · borrowed ${peso(l.a)}${l.paid?` · paid ${peso(l.paid)}`:''}</div>${l.due&&l.owed>0?dueTag(l.due):''}</button>
+      <div class="r stack">${l.owed>0?`<b class="neg">${peso(l.owed)}</b><button class="btn sm" data-act="payback" data-id="${l.id}">Pay back</button>`:`<span class="pill pos">Paid</span><small>${dLabel(l.on)}</small>`}</div></div>`).join(''):`<div class="empty">${D.length?'You have paid everyone back.':'Nothing owed to anyone. When you borrow from family or friends, log it here so you remember.'}</div>`}</div>${more('owe',Dhid,STATE.oweAll)}</section>
   <section class="card"><div class="split" style="margin-bottom:6px"><h2 style="margin:0">Card & SPayLater items</h2><button class="btn sm pri" data-act="form" data-t="cc">Add charge</button></div>
-    <div class="list">${rows.length?rows.map(ccRow).join(''):'<div class="empty">No card charges logged.</div>'}</div></section>`},
+    <div class="list">${Cshow.length?Cshow.map(ccRow).join(''):`<div class="empty">${rows.length?'All card and SPayLater items are paid.':'No card charges logged.'}</div>`}</div>${more('cc',Chid,STATE.ccAll)}</section>`},
 
 ai(){if(!STATE.chat.length)STATE.chat.push({me:false,h:`<b>Hi! I am your on-device assistant.</b> `+summaryLine()+`<br><br>`+help()});
   return`<h1 class="ltitle">Assistant</h1><section class="ai-head"><div class="orb" aria-hidden="true">✦</div><div><div class="sub">Runs offline on your phone. No internet, no GPU, no data leaves the device.</div></div></section>
@@ -1081,7 +1113,7 @@ function ccRow(r){const f=r.items[0],plan=!!f.plan,c=r.next||r.items[r.items.len
   const meta=plan?`${esc(f.card)} · ${f.pn-r.open.length} of ${f.pn} paid`:`${esc(f.card)} · ${dLabel(f.d)} · ${esc(catName(f.c))}${f.who&&f.who!=='Me'&&!f.lo?' · for '+esc(f.who):''}`;
   const lo=f.lo?`<div class="m owedtxt">${r.owed>0?`${esc(f.lo)} owes you ${pesoS(r.owed)}`:`Used by ${esc(f.lo)} · settled`}</div>`:'';
   const bank=r.next?`<button class="btn sm" data-act="paycc" data-id="${r.next.id}">${plan?`Pay ${pesoS(r.next.a)}`:'Mark paid'}</button>`
-    :plan?`<span class="pill pos">Paid off</span>`:`<button class="btn sm" data-act="unpay" data-id="${f.id}">Paid ✓</button>`;
+    :plan?`<span class="pill pos">Paid off</span>${r.on?`<small>${dLabel(r.on)}</small>`:''}`:`<button class="btn sm" data-act="unpay" data-id="${f.id}">Paid ✓</button>`;
   return`<div class="item">${ic}<button class="mid" style="border:0;background:none;padding:0;text-align:left" data-act="${plan?'plan':'editcc'}" data-id="${plan?f.plan:f.id}">
     <div class="t">${esc(f.s)}</div><div class="m">${meta}${f.tags?' · <span class="tagtxt">'+esc(tagStr(f.tags))+'</span>':''}</div>${lo}${r.next&&r.next.due?dueTag(r.next.due):''}</button>
     <div class="r stack"><b>${peso(plan?sum(r.open):f.a)}</b>${plan&&r.open.length?'<small>left</small>':''}${back?`<button class="btn sm" data-act="ccback" data-id="${back.id}">Paid back</button>`:''}${bank}</div></div>`}
@@ -1098,9 +1130,10 @@ function planSheet(id){const it=planItems(id);if(!it.length){closeSheet();return
 /* One wallet's transactions (Wallets tab › tap a wallet): everything that moved money in or out of it, newest first,
    with the balance after each entry, so it can be checked against the real account. Scope: the month shown, or all time. */
 const walletTx=id=>S.tx.filter(t=>t.w===id||(t.t==='xfer'&&t.to===id));
-const wDelta=(t,id)=>t.t==='xfer'?(t.to===id?t.a:-t.a):(t.t==='inc'||t.t==='repay')?t.a:-t.a;
+const wDelta=(t,id)=>t.t==='xfer'?(t.to===id?t.a:-t.a):(t.t==='inc'||t.t==='repay'||t.t==='borrow')?t.a:-t.a;
 function wRow(t,id,bal){const d=wDelta(t,id),L={exp:[catCol(t.c),catIc(t.c),t.s,catName(t.c)],inc:['var(--pos)','+',t.s,t.k||'Income'],
     xfer:['var(--muted)','⇄',t.to===id?'From '+W(t.w).name:'To '+W(t.to).name,t.s||'Transfer'],lend:['var(--owed)','↗','Lent to '+t.p,t.s||'Loan'],
+    borrow:['var(--neg)','↙','Borrowed from '+t.p,t.s||'Money I owe'],payback:['var(--neg)','↗','Paid '+t.p+' back','Debt payment'],
     repay:['var(--pos)','↙',t.p+' paid back','Repayment'],ccpay:['var(--warn)','▭',t.s||'Card payment','Card payment']}[t.t]||['var(--muted)','•',t.s||'Entry',''];
   return`<button class="item" data-act="wedit" data-id="${t.id}"><div class="ic" style="--ic:${L[0]}" aria-hidden="true">${esc(L[1])}</div><div class="mid"><div class="t">${esc(L[2])}</div>
     <div class="m">${esc(L[3])}${t.n?' · '+esc(t.n):''}${t.tags?' · <span class="tagtxt">'+esc(tagStr(t.tags))+'</span>':''}</div></div>
@@ -1129,6 +1162,7 @@ function dayGroups(shown,all){const spent={};all.forEach(t=>{if(t.t==='exp'||t.t
   for(const t of shown){if(t.d!==last){last=t.d;h+=`<div class="dayhead"><span>${dayName(t.d)}</span>${spent[t.d]?`<span class="mono">${peso(spent[t.d])} spent</span>`:''}</div>`}h+=txRow(t,true)}return h}
 function txRow(t,noDate){const T={exp:[catCol(t.c),catIc(t.c),t.s,catName(t.c),'-'],inc:['var(--pos)','+',t.s,t.k||'Income','+'],
   xfer:['var(--muted)','⇄',t.s||`${W(t.w).name} → ${W(t.to).name}`,`${W(t.w).name} → ${W(t.to).name}`,''],lend:['var(--owed)','↗',`Lent to ${t.p}`,t.s||'Loan','-'],
+  borrow:['var(--neg)','↙',`Borrowed from ${t.p}`,t.s||'Money I owe','+'],payback:['var(--neg)','↗',`Paid ${t.p} back`,'Debt payment','-'],
   repay:['var(--pos)','↙',`${t.p} paid back`,'Repayment','+'],ccpay:['var(--warn)','▭',t.s||'Card payment','Card payment','-'],
   card:[catCol(t.c),catIc(t.c),t.s,`${catName(t.c)}${t.plan?` · ${t.pk} of ${t.pn}`:''} · ${t.card}`,'']}[t.t];
   const cls=T[4]==='+'?'pos':T[4]==='-'&&t.t!=='exp'?'neg':'';
@@ -1152,7 +1186,7 @@ const wOpts=sel=>S.wallets.filter(w=>!w.hidden||w.id===sel).map(w=>`<option valu
 const defDate=()=>{const t=today();return inP(t,STATE.m)?t:pE(STATE.m)<=t?addDays(pE(STATE.m),-1):pS(STATE.m)};
 
 function addMenu(){sheet(`<h3>Add a record</h3><div class="actions-grid">
-  ${[['exp','Expense','−','var(--c2)'],['inc','Income','+','var(--pos)'],['xfer','Transfer','⇄','var(--muted)'],['lend','Lend cash','↗','var(--owed)'],['cc','Card charge','▭','var(--warn)'],['ai','Type it','✦','var(--accent)']]
+  ${[['exp','Expense','−','var(--c2)'],['inc','Income','+','var(--pos)'],['xfer','Transfer','⇄','var(--muted)'],['lend','Lend cash','↗','var(--owed)'],['borrow','Borrow','↙','var(--neg)'],['cc','Card charge','▭','var(--warn)'],['ai','Type it','✦','var(--accent)']]
    .map(([t,l,i,c])=>`<button class="act" data-act="${t==='ai'?'tab':'form'}" data-t="${t}" data-id="ai"><i style="background:${c}">${i}</i>${l}</button>`).join('')}</div>
   ${S.cfg.shortcuts.length?`<p class="eyebrow" style="margin:16px 0 8px">Quick add</p><div class="chips">${S.cfg.shortcuts.map(q=>`<button class="chip sc" data-act="ask" data-q="${esc(q)}">⚡ ${esc(q)}</button>`).join('')}</div>`:''}`)}
 
@@ -1186,6 +1220,11 @@ function openForm(type,x={}){const ed=!!x.id;const d=x.d||defDate();let body='',
   if(type==='lend'){title=ed?'Edit loan':'Lend cash';const ppl=people();
     body=`<label>Who borrowed<input id="f_p" list="ppl" value="${esc(x.p||'')}" placeholder="e.g. Mama, Kuya" required><datalist id="ppl">${ppl.map(p=>`<option value="${esc(p)}">`).join('')}</datalist></label>`+amt+
     `<label>Reason<input id="f_s" value="${esc(x.s||'')}" placeholder="Optional"></label><div class="row2"><label>Taken from<select id="f_w">${wOpts(x.w||wid('gcash'))}</select></label>${date}</div><label>Due date<input type="date" id="f_due" value="${x.due||''}"></label>`+note}
+  if(type==='borrow'){title=ed?'Edit money I owe':'Borrow money';const ppl=people();
+    body=`<label>Who lent it to you<input id="f_p" list="ppl" value="${esc(x.p||'')}" placeholder="e.g. Ate, Tito Ben" required><datalist id="ppl">${ppl.map(p=>`<option value="${esc(p)}">`).join('')}</datalist></label>`+amt+
+    `<label>Reason<input id="f_s" value="${esc(x.s||'')}" placeholder="Optional"></label><div class="row2"><label>Received in<select id="f_w">${wOpts(x.w||wid('gcash'))}</select></label>${date}</div><label>Pay back by<input type="date" id="f_due" value="${x.due||''}"></label>`+note}
+  if(type==='payback'){const l=S.tx.find(t=>t.id===x.ref);const left=l?(myDebts().find(z=>z.id===l.id)||{owed:0}).owed+(ed?x.a:0):0;title=`Pay back ${esc(x.p||(l&&l.p)||'')}`;
+    body=amtField(x.a!=null?x.a:left)+`<div class="sub">${l&&l.s?`For “${esc(l.s)}”. `:''}Still owed before this: ${peso(left)}</div><div class="row2"><label>Paid from<select id="f_w">${wOpts(x.w||(l&&l.w)||wid('gcash'))}</select></label>${date}</div>`}
   if(type==='repay'){const l=S.tx.find(t=>t.id===x.ref),cc=!l&&S.cc.find(c=>c.id===x.ref);
     const left=l?loans().find(z=>z.id===l.id).owed+(ed?x.a:0):cc?cardOwed(cc)+(ed?x.a:0):0;title=`Repayment from ${esc(x.p||(l&&l.p)||(cc&&cc.lo)||'')}`;
     body=amtField(x.a!=null?x.a:left)+`<div class="sub">${cc?`For “${esc(cc.s)}”${cc.plan?` (${cc.pk} of ${cc.pn})`:''} on your ${esc(cc.card)}. `:''}Still owed before this: ${peso(left)}</div><div class="row2"><label>Received in<select id="f_w">${wOpts(x.w||(l&&l.w)||wid('cash'))}</select></label>${date}</div>`}
@@ -1201,7 +1240,7 @@ function openForm(type,x={}){const ed=!!x.id;const d=x.d||defDate();let body='',
       <div class="row2" id="f_planrow"${pn>1?'':' hidden'}><label>Months<input id="f_pn" inputmode="numeric" value="${pn>1?pn:''}" placeholder="e.g. 9" autocomplete="off"></label><label>Interest a month (%)<input id="f_pr" inputmode="decimal" placeholder="0" autocomplete="off"></label></div>
       <div class="planprev" id="f_plan" aria-live="polite"></div></div>`)+
     `<label><span id="f_duel">${pn>1?'First due date':'Due date'}</span><input type="date" id="f_due" value="${x.due||(ed?'':dueFor(x.card||S.cards[0],d))}"></label><div class="sub" id="f_duehint"></div>`+note}
-  if(type!=='repay')body+=`<label>Tags<input id="f_tags" value="${esc(tagStr(x.tags))}" placeholder="#family #trip" autocomplete="off" autocapitalize="off"></label>`;
+  if(type!=='repay'&&type!=='payback')body+=`<label>Tags<input id="f_tags" value="${esc(tagStr(x.tags))}" placeholder="#family #trip" autocomplete="off" autocapitalize="off"></label>`;
   if(!ed&&['exp','inc','xfer','cc'].includes(type))body+=`<label id="f_repl"${type==='cc'&&x.pn>1?' hidden':''}>Repeat<select id="f_rep"><option value="">Doesn’t repeat</option><option value="week"${x.every==='week'?' selected':''}>Every week</option><option value="month"${x.every==='month'?' selected':''}>Every month</option></select></label>`;
   sheet(`<h3>${title}</h3><form class="form" id="txform">${body}<div class="btns" style="margin-top:4px"><button class="btn pri" type="submit" style="flex:1">${ed?'Save changes':'Save'}</button>${ed?`<button class="btn danger" type="button" id="f_del">Delete</button>`:''}<button class="btn" type="button" data-act="close">Cancel</button></div></form>`);
   if(type==='exp'||type==='cc'){let manual=!!x.c;const hint=$('#f_hint'),cin=$('#f_c');
@@ -1245,7 +1284,7 @@ function openForm(type,x={}){const ed=!!x.id;const d=x.d||defDate();let body='',
       const t=ed?S.tx.find(z=>z.id===x.id):own({id:uid(),t:type});
       Object.assign(t,{a,d:g('f_d'),w:g('f_w')});
       for(const[k,id]of[['s','f_s'],['c','f_c'],['k','f_k'],['to','f_to'],['p','f_p'],['due','f_due'],['n','f_n']]){const v=g(id);if(v!==undefined)t[k]=v}
-      if(type==='repay'){t.ref=x.ref;t.p=x.p}else setTags(t);
+      if(type==='repay'||type==='payback'){t.ref=x.ref;t.p=x.p}else setTags(t);
       if(!ed){S.tx.push(t);newRec=t}}
     if(rep_&&newRec&&!S.demo)addRule(type,newRec,rep_);
     save();closeSheet();render();if(rep_&&!S.demo&&runRecurring())return;
@@ -1262,9 +1301,9 @@ function delRecord(type,x){
     <button class="btn pri" id="cplan" style="background:var(--neg);border-color:var(--neg)">Delete the whole plan</button><button class="btn" id="cone">Only this month</button><button class="btn" data-act="close">Cancel</button></div>`);
     $('#cplan').onclick=()=>{closeSheet();dropCc(planItems(x.plan).map(c=>c.id))};$('#cone').onclick=()=>{closeSheet();dropCc([x.id])};return}
   if(type==='cc')return askConfirm(`Delete “${x.s}”?`,()=>dropCc([x.id]));
-  const extra=type==='lend'?S.tx.filter(t=>t.ref===x.id).length:0;
-  askConfirm(type==='lend'&&extra?`Delete this loan and its ${extra} repayment${extra>1?'s':''}?`:'Delete this record?',()=>{
-    snapshot('delete');S.tx=S.tx.filter(t=>t.id!==x.id&&!(type==='lend'&&t.ref===x.id));
+  const parent=type==='lend'||type==='borrow',extra=parent?S.tx.filter(t=>t.ref===x.id).length:0;
+  askConfirm(parent&&extra?`Delete this ${type==='lend'?'loan':'debt'} and its ${extra} ${type==='lend'?'repayment':'payment'}${extra>1?'s':''}?`:'Delete this record?',()=>{
+    snapshot('delete');S.tx=S.tx.filter(t=>t.id!==x.id&&!(parent&&t.ref===x.id));
     if(type==='ccpay'){const c=S.cc.find(c=>c.pay===x.id);if(c){c.paid=false;delete c.pay}}
     save();render();toast('Deleted',S.demo?'':'undo','Undo')})}
 
@@ -1637,9 +1676,9 @@ const awayOnPurpose=()=>{LK.skip=true;setTimeout(()=>LK.skip=false,120000)};
 
 /* ================= assistant chat ================= */
 function draftCard(i){const x=STATE.drafts[i];if(!x)return'';if(x.done)return`<div class="draft"><span class="sub">${x.done}</span></div>`;
-  const L={exp:'Expense',inc:'Income',xfer:'Transfer',lend:'Loan',repay:'Repayment',cc:'Card charge'}[x.t];
+  const L={exp:'Expense',inc:'Income',xfer:'Transfer',lend:'Loan',repay:'Repayment',cc:'Card charge',borrow:'Money I owe',payback:'Debt payment'}[x.t];
   const rp=x.every?` · repeats ${x.every==='week'?'weekly':'monthly'}`:'';
-  const det=x.t==='exp'?`${catName(x.c)} · ${W(x.w).name}`:x.t==='xfer'?`${W(x.w).name} → ${W(x.to).name}`:x.t==='lend'?`to ${x.p} · from ${W(x.w).name}`:x.t==='repay'?`from ${x.p}${x.s?' for '+x.s:''} · into ${W(x.w).name}`:x.t==='cc'?`${catName(x.c)} · ${x.card}${x.pn?` · ${x.pn} months of ${peso(planAmounts(x.a,x.pn,0).each)}`:''}`:W(x.w).name;
+  const det=x.t==='exp'?`${catName(x.c)} · ${W(x.w).name}`:x.t==='xfer'?`${W(x.w).name} → ${W(x.to).name}`:x.t==='lend'?`to ${x.p} · from ${W(x.w).name}`:x.t==='repay'?`from ${x.p}${x.s?' for '+x.s:''} · into ${W(x.w).name}`:x.t==='borrow'?`from ${x.p} · into ${W(x.w).name}`:x.t==='payback'?`to ${x.p} · from ${W(x.w).name}`:x.t==='cc'?`${catName(x.c)} · ${x.card}${x.pn?` · ${x.pn} months of ${peso(planAmounts(x.a,x.pn,0).each)}`:''}`:W(x.w).name;
   const opts=x.t==='exp'||x.t==='cc'?[...new Set([x.c,...(x.conf?x.conf.alts.filter(a=>a.p>=.08).map(a=>a.c):[]),...S.cats.map(c=>c.id)])].filter(id=>S.cats.some(c=>c.id===id)).slice(0,4):[];
   const sure=x.conf&&!x.picked?` · ✦ ${Math.round(x.conf.p*100)}% sure of category`:'';
   return`<div class="draft"><div class="split"><b>${L}${x.s&&x.t!=='repay'?': '+esc(x.s):''}</b><b class="mono">${peso(x.a)}</b></div><span class="sub">${esc(det)} · ${dLabel(x.d)}${rp}${x.tags?' · '+esc(tagStr(x.tags)):''}${sure}</span>${x.warn?`<span class="sub warn">${esc(x.warn)}</span>`:''}
@@ -1656,6 +1695,7 @@ function ask(text){text=text.trim();if(!text)return;STATE.chat.push({me:true,h:t
 function commitDraft(i){const x=STATE.drafts[i];if(!x||x.done)return;
   let made=null;if(x.t==='cc')made=addCardCharge({d:x.d,s:x.s,a:x.a,c:x.c,card:x.card,who:x.who||'Me',due:x.due||dueFor(x.card,x.d),...(x.tags?{tags:x.tags}:{})},x.pn||1,0);
   else{if(x.t==='repay'&&!x.ref){toast('Open the loan in Debts to log this repayment.');return}
+    if(x.t==='payback'&&!x.ref){toast('Open Money I owe in Debts to log this payment.');return}
     const t=own({id:uid(),t:x.t,a:x.a,d:x.d,w:x.w});['s','c','k','to','p','ref','tags'].forEach(k=>{if(x[k]!=null&&x[k]!=='')t[k]=x[k]});S.tx.push(t);if(x.every&&!S.demo)addRule(x.t,t,x.every)}
   if(made&&x.every&&!x.pn&&!S.demo)addRule('cc',made[0],x.every);
   x.done='Added '+peso(x.a)+(x.pn?` in ${x.pn} monthly installments`:'')+(x.every&&!S.demo?`, repeating ${x.every==='week'?'weekly':'monthly'}`:'')+'. ✓';save();render();if(x.every)runRecurring()}
@@ -1678,9 +1718,11 @@ const ACT={
   edit:d=>{const t=S.tx.find(x=>x.id===d.id);if(t){if(t.t==='ccpay')delRecord('ccpay',t);else openForm(t.t,t)}},
   editcc:d=>{const c=S.cc.find(x=>x.id===d.id);if(c)openForm('cc',c)},
   repay:d=>{const l=S.tx.find(x=>x.id===d.id);if(l)openForm('repay',{ref:l.id,p:l.p,w:l.w})},
+  payback:d=>{const l=S.tx.find(x=>x.id===d.id);if(l)openForm('payback',{ref:l.id,p:l.p,w:l.w})},
   paycc:d=>{const c=S.cc.find(x=>x.id===d.id);if(c)payCard(c,d.from==='plan')},
   unpay:d=>{const c=S.cc.find(x=>x.id===d.id);if(!c)return;askConfirm(c.direct?`Mark as unpaid? It was marked as paid by ${c.lo}.`:'Mark as unpaid? The payment record will be removed.',()=>{S.tx=S.tx.filter(t=>t.id!==c.pay);c.paid=false;delete c.pay;delete c.direct;delete c.paidOn;save();render();if(d.from==='plan')planSheet(c.plan)},'Mark unpaid')},
   plan:d=>planSheet(d.id),
+  debtsall:d=>{const k={lend:'lendAll',owe:'oweAll',cc:'ccAll'}[d.id];STATE[k]=!STATE[k];render()},
   wallet:d=>{STATE.wAll=false;walletSheet(d.id)},
   wscope:d=>{STATE.wAll=d.v==='all';walletSheet(STATE.wId)},
   wmore:()=>{STATE.wLimit+=60;walletSheet(STATE.wId,true)},
@@ -1708,7 +1750,7 @@ const ACT={
   dshort:d=>{const x=STATE.drafts[+d.id];if(!x||!x.raw)return;S.cfg.shortcuts=[...S.cfg.shortcuts.filter(q=>q!==x.raw),x.raw].slice(-12);save();render();toast('Shortcut saved. It appears above the message box and in the + menu.')},
   dskip:d=>{const x=STATE.drafts[+d.id];if(x){x.done='Discarded.';render()}},
   recurview:()=>{STATE.setArg='';settings('recur')},
-  dedit:d=>{const x=STATE.drafts[+d.id];if(!x||x.done)return;if(x.t==='repay'&&x.ref)openForm('repay',{ref:x.ref,p:x.p,w:x.w,a:x.a,d:x.d});else openForm(x.t==='repay'?'lend':x.t,{...x,id:undefined});x.done='Opened in the form.'},
+  dedit:d=>{const x=STATE.drafts[+d.id];if(!x||x.done)return;if((x.t==='repay'||x.t==='payback')&&x.ref)openForm(x.t,{ref:x.ref,p:x.p,w:x.w,a:x.a,d:x.d});else openForm(x.t==='repay'?'lend':x.t==='payback'?'borrow':x.t,{...x,id:undefined});x.done='Opened in the form.'},
   fresh:()=>askConfirm(S.demo?'Remove the sample data and start fresh?':'Erase all records and start fresh? You can undo this from Settings.',()=>{const had=!S.demo;snapshot('erase');const keep=S.demo?null:S.wallets;S=blank();if(keep)S.wallets=keep.map(w=>({...w,init:0}));STATE.chat=[];STATE.drafts=[];save();render();had?toast('Erased. Set your wallet balances in Settings.','undo','Undo'):toast('Starting fresh. Set your wallet balances in Settings.')},S.demo?'Start fresh':'Erase'),
   sample:()=>askConfirm(S.demo?'Reload the sample data?':'Replace your records with sample data? You can undo this from Settings.',()=>{const had=!S.demo;snapshot('sample');S=demo();STATE.chat=[];save();render();if(had)toast('Sample data loaded','undo','Undo')},'Load sample'),
   undo:()=>undoLast(),

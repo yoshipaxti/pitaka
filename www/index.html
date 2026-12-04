@@ -1058,18 +1058,24 @@ debts(){const L=loans(),CL=cardLoans(),open=ccOpen(),others=ccOpen(null,true).fi
   // One row per charge. An installment plan is one row that shows its next unpaid month; tap it to see every month.
   const rows=[],plans={};
   for(const c of S.cc){if(!c.plan){rows.push({items:[c]});continue}if(!plans[c.plan])rows.push(plans[c.plan]={items:[]});plans[c.plan].items.push(c)}
-  rows.forEach(r=>{r.items.sort((a,b)=>(a.pk||0)-(b.pk||0));r.open=r.items.filter(c=>!c.paid);r.next=r.open[0];r.owed=sum(r.items,c=>cardOwed(c));r.done=!r.open.length&&!r.owed});
-  rows.sort((a,b)=>(a.done-b.done)||((a.next&&a.next.due)||'9').localeCompare((b.next&&b.next.due)||'9'));
+  rows.forEach(r=>{r.items.sort((a,b)=>(a.pk||0)-(b.pk||0));r.open=r.items.filter(c=>!c.paid);r.next=r.open[0];r.owed=sum(r.items,c=>cardOwed(c));r.done=!r.open.length&&!r.owed;
+    if(r.done)r.on=r.items.map(c=>[ccPaidDate(c)||c.d,...S.tx.filter(t=>t.t==='repay'&&t.ref===c.id).map(t=>t.d)]).flat().sort().pop()});
+  rows.sort((a,b)=>(a.done-b.done)||((a.next&&a.next.due)||'9').localeCompare((b.next&&b.next.due)||'9')||(b.on||'').localeCompare(a.on||''));
+  // Paid and settled items stay out of the way: they show only in the month they were paid, or after "Show … paid earlier".
+  const L2=L.map(l=>l.owed>0?l:{...l,on:S.tx.filter(t=>t.t==='repay'&&t.ref===l.id).map(t=>t.d).sort().pop()||l.d});
+  const keep=x=>!x.on||inP(x.on,STATE.m),Lshow=STATE.lendAll?L2:L2.filter(l=>l.owed>0||keep(l)),Lhid=L2.length-Lshow.length;
+  const Cshow=STATE.ccAll?rows:rows.filter(r=>!r.done||keep(r)),Chid=rows.length-Cshow.length;
+  const more=(k,n,all)=>n||all?`<button class="linkbtn" style="margin-top:8px" data-act="debtsall" data-id="${k}" aria-expanded="${!!all}">${all?'Hide paid earlier':`Show ${n} paid earlier`}</button>`:'';
   return`<h1 class="ltitle">Debts</h1><div class="grid2">
     <section class="card"><p class="eyebrow">Owed to me</p><div class="big owed">${peso(owed)}</div><div class="sub">${people} ${people===1?'person':'people'} · lent this month ${peso(monthStats(STATE.m).lent)}${CL.some(l=>l.owed>0)?` · ${pesoS(sum(CL,l=>l.owed))} of it on my cards`:''}</div></section>
     <section class="card"><p class="eyebrow">What I owe</p><div class="big neg">${peso(sum(open))}</div><div class="sub">${Object.keys(byCard).map(k=>esc(k)+' '+pesoS(byCard[k])).join(' · ')||'All paid'}${others.length?`<br>Not counted: ${pesoS(sum(others))} others charged to my cards`:''}</div></section></div>
   <section class="card"><div class="split" style="margin-bottom:6px"><h2 style="margin:0">Money I lent</h2><button class="btn sm pri" data-act="form" data-t="lend">Lend cash</button></div>
-    <div class="list">${L.length?L.map(l=>`<div class="item"><div class="ic" style="--ic:var(--owed)" aria-hidden="true">${esc((l.p||'?').charAt(0).toUpperCase())}</div>
+    <div class="list">${Lshow.length?Lshow.map(l=>`<div class="item"><div class="ic" style="--ic:var(--owed)" aria-hidden="true">${esc((l.p||'?').charAt(0).toUpperCase())}</div>
       <button class="mid" style="border:0;background:none;padding:0;text-align:left" data-act="edit" data-id="${l.id}"><div class="t">${esc(l.p)}${l.s?` <span class="muted" style="font-weight:400">· ${esc(l.s)}</span>`:''}</div>
       <div class="m">${dLabel(l.d)} · ${esc(W(l.w).name)} · lent ${peso(l.a)}${l.paid?` · repaid ${peso(l.paid)}`:''}</div>${l.due&&l.owed>0?dueTag(l.due):''}</button>
-      <div class="r">${l.owed>0?`<b class="neg">${peso(l.owed)}</b><button class="btn sm" data-act="repay" data-id="${l.id}" style="margin-top:4px">Repaid</button>`:`<span class="pill pos">Settled</span>`}</div></div>`).join(''):'<div class="empty">No loans yet. When family or friends borrow, log it here so you remember.</div>'}</div></section>
+      <div class="r stack">${l.owed>0?`<b class="neg">${peso(l.owed)}</b><button class="btn sm" data-act="repay" data-id="${l.id}">Repaid</button>`:`<span class="pill pos">Settled</span><small>${dLabel(l.on)}</small>`}</div></div>`).join(''):`<div class="empty">${L.length?'Everyone has paid you back.':'No loans yet. When family or friends borrow, log it here so you remember.'}</div>`}</div>${more('lend',Lhid,STATE.lendAll)}</section>
   <section class="card"><div class="split" style="margin-bottom:6px"><h2 style="margin:0">Card & SPayLater items</h2><button class="btn sm pri" data-act="form" data-t="cc">Add charge</button></div>
-    <div class="list">${rows.length?rows.map(ccRow).join(''):'<div class="empty">No card charges logged.</div>'}</div></section>`},
+    <div class="list">${Cshow.length?Cshow.map(ccRow).join(''):`<div class="empty">${rows.length?'All card and SPayLater items are paid.':'No card charges logged.'}</div>`}</div>${more('cc',Chid,STATE.ccAll)}</section>`},
 
 ai(){if(!STATE.chat.length)STATE.chat.push({me:false,h:`<b>Hi! I am your on-device assistant.</b> `+summaryLine()+`<br><br>`+help()});
   return`<h1 class="ltitle">Assistant</h1><section class="ai-head"><div class="orb" aria-hidden="true">✦</div><div><div class="sub">Runs offline on your phone. No internet, no GPU, no data leaves the device.</div></div></section>
@@ -1081,7 +1087,7 @@ function ccRow(r){const f=r.items[0],plan=!!f.plan,c=r.next||r.items[r.items.len
   const meta=plan?`${esc(f.card)} · ${f.pn-r.open.length} of ${f.pn} paid`:`${esc(f.card)} · ${dLabel(f.d)} · ${esc(catName(f.c))}${f.who&&f.who!=='Me'&&!f.lo?' · for '+esc(f.who):''}`;
   const lo=f.lo?`<div class="m owedtxt">${r.owed>0?`${esc(f.lo)} owes you ${pesoS(r.owed)}`:`Used by ${esc(f.lo)} · settled`}</div>`:'';
   const bank=r.next?`<button class="btn sm" data-act="paycc" data-id="${r.next.id}">${plan?`Pay ${pesoS(r.next.a)}`:'Mark paid'}</button>`
-    :plan?`<span class="pill pos">Paid off</span>`:`<button class="btn sm" data-act="unpay" data-id="${f.id}">Paid ✓</button>`;
+    :plan?`<span class="pill pos">Paid off</span>${r.on?`<small>${dLabel(r.on)}</small>`:''}`:`<button class="btn sm" data-act="unpay" data-id="${f.id}">Paid ✓</button>`;
   return`<div class="item">${ic}<button class="mid" style="border:0;background:none;padding:0;text-align:left" data-act="${plan?'plan':'editcc'}" data-id="${plan?f.plan:f.id}">
     <div class="t">${esc(f.s)}</div><div class="m">${meta}${f.tags?' · <span class="tagtxt">'+esc(tagStr(f.tags))+'</span>':''}</div>${lo}${r.next&&r.next.due?dueTag(r.next.due):''}</button>
     <div class="r stack"><b>${peso(plan?sum(r.open):f.a)}</b>${plan&&r.open.length?'<small>left</small>':''}${back?`<button class="btn sm" data-act="ccback" data-id="${back.id}">Paid back</button>`:''}${bank}</div></div>`}
@@ -1681,6 +1687,7 @@ const ACT={
   paycc:d=>{const c=S.cc.find(x=>x.id===d.id);if(c)payCard(c,d.from==='plan')},
   unpay:d=>{const c=S.cc.find(x=>x.id===d.id);if(!c)return;askConfirm(c.direct?`Mark as unpaid? It was marked as paid by ${c.lo}.`:'Mark as unpaid? The payment record will be removed.',()=>{S.tx=S.tx.filter(t=>t.id!==c.pay);c.paid=false;delete c.pay;delete c.direct;delete c.paidOn;save();render();if(d.from==='plan')planSheet(c.plan)},'Mark unpaid')},
   plan:d=>planSheet(d.id),
+  debtsall:d=>{const k=d.id==='lend'?'lendAll':'ccAll';STATE[k]=!STATE[k];render()},
   wallet:d=>{STATE.wAll=false;walletSheet(d.id)},
   wscope:d=>{STATE.wAll=d.v==='all';walletSheet(STATE.wId)},
   wmore:()=>{STATE.wLimit+=60;walletSheet(STATE.wId,true)},
